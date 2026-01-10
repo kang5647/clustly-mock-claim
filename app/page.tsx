@@ -1,16 +1,23 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { ethers } from "ethers"
+import {
+  Wallet,
+  CheckCircle2,
+  LogOut,
+  RefreshCw,
+  Loader2,
+  AlertTriangle,
+  Coins,
+  User,
+} from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Wallet, Check, Loader2, AlertCircle, Info, RefreshCcw } from "lucide-react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { escrowAbi } from "@/lib/escrow-abi"
 import { ESCROW_ADDRESS, USDC_SEPOLIA } from "@/lib/config"
 
@@ -24,29 +31,38 @@ type Voucher = {
   signature: string
 }
 
-const SEPOLIA_CHAIN_ID = 11155111
-const SEPOLIA_CHAIN_ID_HEX = "0xaa36a7"
+type StatusKind = "info" | "error" | "success"
 
-type DemoState = "idle" | "connecting" | "connected" | "checking" | "claiming" | "success"
+type Balances = {
+  eth: bigint
+  usdc: bigint
+}
+
+const BASE_CHAIN_ID = 8453
+const BASE_CHAIN_ID_HEX = "0x2105"
+const ETH_DECIMALS = 18
+const USDC_DECIMALS = 6
+const ETH_USD_RATE = 3200
+
+const primaryButton = "bg-[#ea2121] text-white hover:bg-[#c61d1d] shadow-[0_8px_16px_rgba(234,33,33,0.25)]"
+const outlineButton = "border-[#eadede] text-[#3a3232] hover:bg-[#f8f1f1]"
 
 export default function Page() {
-  const [activeTab, setActiveTab] = useState<"demo" | "real">("demo")
-
-  const [demoState, setDemoState] = useState<DemoState>("idle")
-  const [demoStatus, setDemoStatus] = useState<string>("")
-  const [demoRecipientKey, setDemoRecipientKey] = useState<string>("")
-  const [demoEscrowBalance, setDemoEscrowBalance] = useState<string>("0")
-
-  // Real mode states
   const [username, setUsername] = useState("etherknight5647")
-  const [connected, setConnected] = useState(false)
   const [account, setAccount] = useState<string>("")
-  const [asset, setAsset] = useState<"ETH" | "USDC">("USDC")
   const [recipientKey, setRecipientKey] = useState<string>("")
-  const [escrowBalance, setEscrowBalance] = useState<string>("0")
-  const [claimAmount, setClaimAmount] = useState<string>("10000")
-  const [status, setStatus] = useState<string>("")
-  const [loading, setLoading] = useState(false)
+  const [balances, setBalances] = useState<Balances>({ eth: 0n, usdc: 0n })
+  const [claimAsset, setClaimAsset] = useState<"USDC" | "ETH">("USDC")
+  const [claimAmount, setClaimAmount] = useState<string>("")
+  const [status, setStatus] = useState<{ kind: StatusKind; message: string } | null>(null)
+  const [isConnecting, setIsConnecting] = useState(false)
+  const [isChecking, setIsChecking] = useState(false)
+  const [isClaiming, setIsClaiming] = useState(false)
+
+  const hasMetaMask = useMemo(() => {
+    if (typeof window === "undefined") return false
+    return Boolean((window as any).ethereum?.isMetaMask)
+  }, [])
 
   const provider = useMemo(() => {
     if (typeof window === "undefined") return null
@@ -54,67 +70,38 @@ export default function Page() {
     return new ethers.BrowserProvider((window as any).ethereum)
   }, [])
 
-  async function simulateConnect() {
-    setDemoState("connecting")
-    setDemoStatus("Opening MetaMask...")
-    await new Promise((resolve) => setTimeout(resolve, 1000))
-    setDemoStatus("Switching to Sepolia network...")
-    await new Promise((resolve) => setTimeout(resolve, 1500))
-    setDemoState("connected")
-    setDemoStatus("Connected to Sepolia")
-  }
+  const cleanUsername = username.trim().replace(/^@/, "")
+  const isConnected = Boolean(account)
+  const claimDecimals = claimAsset === "ETH" ? ETH_DECIMALS : USDC_DECIMALS
+  const claimBalance = claimAsset === "ETH" ? balances.eth : balances.usdc
+  const claimAmountUnits = parseAmountToUnits(claimAmount, claimDecimals)
+  const canClaim =
+    isConnected &&
+    cleanUsername.length > 0 &&
+    claimAmountUnits !== null &&
+    claimAmountUnits > 0n &&
+    claimAmountUnits <= claimBalance
 
-  async function simulateCheckBalance() {
-    setDemoState("checking")
-    setDemoStatus("Requesting recipient key from backend API...")
-    await new Promise((resolve) => setTimeout(resolve, 1200))
-    const mockKey = `0x${Math.random().toString(16).slice(2, 18).padEnd(64, "0")}`
-    setDemoRecipientKey(mockKey)
-    setDemoStatus("Querying escrow smart contract...")
-    await new Promise((resolve) => setTimeout(resolve, 1500))
-    const mockBalance = asset === "ETH" ? "250000000000000000" : "50000000"
-    setDemoEscrowBalance(mockBalance)
-    setClaimAmount(mockBalance)
-    setDemoState("connected")
-    setDemoStatus("Balance retrieved from blockchain")
-  }
+  useEffect(() => {
+    const nextAmount =
+      claimAsset === "ETH"
+        ? ethers.formatEther(balances.eth)
+        : ethers.formatUnits(balances.usdc, USDC_DECIMALS)
+    setClaimAmount(nextAmount === "0.0" ? "0" : nextAmount)
+  }, [balances, claimAsset])
 
-  async function simulateClaim() {
-    setDemoState("claiming")
-    setDemoStatus("Generating signed voucher from backend...")
-    await new Promise((resolve) => setTimeout(resolve, 1500))
-    setDemoStatus("Opening MetaMask for transaction approval...")
-    await new Promise((resolve) => setTimeout(resolve, 2000))
-    setDemoStatus("Broadcasting transaction to Sepolia network...")
-    await new Promise((resolve) => setTimeout(resolve, 2500))
-    const mockTxHash = `0x${Math.random().toString(16).slice(2, 18).padEnd(64, "0")}`
-    setDemoStatus(`Transaction sent: ${mockTxHash}`)
-    await new Promise((resolve) => setTimeout(resolve, 2000))
-    setDemoState("success")
-    setDemoStatus("Claim confirmed! Tokens transferred to your wallet.")
-    setDemoEscrowBalance("0")
-  }
-
-  function resetDemo() {
-    setDemoState("idle")
-    setDemoStatus("")
-    setDemoRecipientKey("")
-    setDemoEscrowBalance("0")
-  }
-
-  // Real mode functions
-  async function ensureSepolia() {
+  async function ensureBase() {
     if (!(window as any).ethereum) throw new Error("MetaMask not found")
 
     const p = new ethers.BrowserProvider((window as any).ethereum)
     const network = await p.getNetwork()
 
-    if (Number(network.chainId) === SEPOLIA_CHAIN_ID) return
+    if (Number(network.chainId) === BASE_CHAIN_ID) return
 
     try {
       await (window as any).ethereum.request({
         method: "wallet_switchEthereumChain",
-        params: [{ chainId: SEPOLIA_CHAIN_ID_HEX }],
+        params: [{ chainId: BASE_CHAIN_ID_HEX }],
       })
     } catch (err: any) {
       if (err.code === 4902) {
@@ -122,15 +109,15 @@ export default function Page() {
           method: "wallet_addEthereumChain",
           params: [
             {
-              chainId: SEPOLIA_CHAIN_ID_HEX,
-              chainName: "Sepolia",
-              rpcUrls: ["https://rpc.sepolia.org"],
+              chainId: BASE_CHAIN_ID_HEX,
+              chainName: "Base",
+              rpcUrls: ["https://mainnet.base.org"],
               nativeCurrency: {
                 name: "ETH",
                 symbol: "ETH",
                 decimals: 18,
               },
-              blockExplorerUrls: ["https://sepolia.etherscan.io"],
+              blockExplorerUrls: ["https://basescan.org"],
             },
           ],
         })
@@ -142,8 +129,14 @@ export default function Page() {
 
   async function connectWallet() {
     try {
-      setLoading(true)
-      await ensureSepolia()
+      if (!hasMetaMask) {
+        setStatus({ kind: "error", message: "MetaMask not detected. Please install it to continue." })
+        return
+      }
+
+      setIsConnecting(true)
+      setStatus({ kind: "info", message: "Connecting to MetaMask..." })
+      await ensureBase()
 
       const accounts = await (window as any).ethereum.request({
         method: "eth_requestAccounts",
@@ -151,28 +144,66 @@ export default function Page() {
 
       const addr = accounts[0]
       setAccount(addr)
-      setConnected(true)
-      setStatus("Wallet connected")
+      setStatus({ kind: "success", message: "Wallet connected on Base." })
     } catch (e: any) {
-      setStatus(e.message)
+      setStatus({ kind: "error", message: e?.message ?? "Failed to connect wallet." })
     } finally {
-      setLoading(false)
+      setIsConnecting(false)
     }
   }
 
+  async function changeWallet() {
+    try {
+      if (!hasMetaMask) {
+        setStatus({ kind: "error", message: "MetaMask not detected. Please install it to continue." })
+        return
+      }
+
+      setIsConnecting(true)
+      setStatus({ kind: "info", message: "Select a different MetaMask account..." })
+      await ensureBase()
+
+      await (window as any).ethereum.request({
+        method: "wallet_requestPermissions",
+        params: [{ eth_accounts: {} }],
+      })
+
+      const accounts = await (window as any).ethereum.request({
+        method: "eth_requestAccounts",
+      })
+
+      const addr = accounts[0]
+      setAccount(addr)
+      setRecipientKey("")
+      setBalances({ eth: 0n, usdc: 0n })
+      setClaimAmount("")
+      setStatus({ kind: "success", message: "Wallet switched." })
+    } catch (e: any) {
+      setStatus({ kind: "error", message: e?.message ?? "Failed to change wallet." })
+    } finally {
+      setIsConnecting(false)
+    }
+  }
+
+  function signOut() {
+    setAccount("")
+    setRecipientKey("")
+    setBalances({ eth: 0n, usdc: 0n })
+    setClaimAmount("")
+    setStatus({ kind: "info", message: "Wallet disconnected." })
+  }
+
   function tokenAddress() {
-    return asset === "ETH" ? ethers.ZeroAddress : USDC_SEPOLIA
+    return claimAsset === "ETH" ? ethers.ZeroAddress : USDC_SEPOLIA
   }
 
   async function fetchRecipientKey() {
-    const res = await fetch("/api/claim-voucher", {
+    const res = await fetch("/api/get-balance", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        username,
+        username: cleanUsername,
         wallet: account,
-        token: tokenAddress(),
-        amount: "1",
       }),
     })
 
@@ -182,47 +213,57 @@ export default function Page() {
     return data.recipientKey
   }
 
-  async function readEscrowBalance() {
+  async function fetchBalances() {
     if (!provider || !account) return
 
+    if (!cleanUsername) {
+      setStatus({ kind: "error", message: "Enter your X username to check balances." })
+      return
+    }
+
     try {
-      setLoading(true)
-      setStatus("Reading escrow balance...")
+      setIsChecking(true)
+      setStatus({ kind: "info", message: "Checking escrow balances..." })
+
+      await ensureBase()
 
       const rk = recipientKey || (await fetchRecipientKey())
       const contract = new ethers.Contract(ESCROW_ADDRESS, escrowAbi, provider)
+      const [ethBal, usdcBal] = await Promise.all([
+        contract.ethEscrow(rk),
+        contract.tokenEscrow(rk, USDC_SEPOLIA),
+      ])
 
-      const bal =
-        asset === "ETH"
-          ? await contract.ethEscrow(rk)
-          : await contract.tokenEscrow(rk, USDC_SEPOLIA)
-
-      const raw = bal.toString()
-      setEscrowBalance(raw)
-      setClaimAmount(raw)
-      setStatus("Balance loaded")
+      setBalances({ eth: ethBal, usdc: usdcBal })
+      setStatus({ kind: "success", message: "Balances loaded from escrow." })
     } catch (e: any) {
-      setStatus(e.message)
+      setStatus({ kind: "error", message: e?.message ?? "Failed to load balances." })
     } finally {
-      setLoading(false)
+      setIsChecking(false)
     }
   }
 
   async function claim() {
-    if (!provider || !account || !claimAmount) return
+    if (!provider || !account) return
+
+    if (!claimAmountUnits) {
+      setStatus({ kind: "error", message: "Enter a valid claim amount." })
+      return
+    }
 
     try {
-      setLoading(true)
-      setStatus("Requesting signed voucher...")
+      setIsClaiming(true)
+      setStatus({ kind: "info", message: "Requesting signed claim voucher..." })
+      await ensureBase()
 
-      const res = await fetch("/api/claim-voucher", {
+      const res = await fetch("/api/get-voucher", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          username,
+          username: cleanUsername,
           wallet: account,
           token: tokenAddress(),
-          amount: claimAmount,
+          amount: claimAmountUnits.toString(),
         }),
       })
 
@@ -242,692 +283,277 @@ export default function Page() {
         signature: voucher.signature,
       })
 
-      setStatus(`Tx sent: ${tx.hash}`)
+      setStatus({ kind: "info", message: `Transaction sent: ${tx.hash}` })
       await tx.wait()
 
-      setStatus("Claim successful")
-      await readEscrowBalance()
+      setStatus({ kind: "success", message: "Claim confirmed. Tokens transferred to your wallet." })
+      await fetchBalances()
+      setClaimAmount("0")
     } catch (e: any) {
-      setStatus(e.message)
+      setStatus({ kind: "error", message: e?.message ?? "Claim failed." })
     } finally {
-      setLoading(false)
+      setIsClaiming(false)
     }
   }
 
-  const demoConnected = demoState !== "idle"
-  const demoLoading = ["connecting", "checking", "claiming"].includes(demoState)
+  const ethAmount = Number(ethers.formatEther(balances.eth))
+  const usdcAmount = Number(ethers.formatUnits(balances.usdc, USDC_DECIMALS))
+  const ethUsd = formatUsd(ethAmount * ETH_USD_RATE)
+  const usdcUsd = formatUsd(usdcAmount)
+  const claimBalanceLabel =
+    claimAsset === "ETH"
+      ? `${formatToken(ethAmount, 4)} ETH`
+      : `${formatToken(usdcAmount, 2)} USDC`
 
   return (
-    <TooltipProvider>
-      <div className="min-h-screen bg-background p-4 md:p-8">
-        <div className="max-w-4xl mx-auto space-y-8">
-          <div className="space-y-4">
-            <div className="flex items-center gap-3">
-              <h1 className="text-4xl md:text-5xl font-bold tracking-tight text-balance">Clustly Claim</h1>
-              <span className="rounded-full bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-600 border border-amber-500/20">
-                DESIGN MOCKUP
-              </span>
+    <div className="min-h-screen bg-[#fbf8f8] text-[#1b1414]">
+      <div className="relative isolate overflow-hidden">
+        <div className="absolute inset-0 bg-[radial-gradient(1200px_500px_at_top,_rgba(234,33,33,0.12),_transparent_60%)]" />
+        <div className="absolute -top-40 right-0 h-72 w-72 rounded-full bg-[#ea2121]/15 blur-[120px]" />
+        <div className="absolute bottom-0 left-0 h-64 w-64 rounded-full bg-[#ea2121]/10 blur-[120px]" />
+
+        <div className="relative mx-auto w-full max-w-5xl px-4 pb-16 pt-16 sm:px-6 lg:px-10">
+          <header className="space-y-4 text-center">
+            <div className="flex flex-wrap items-center justify-center gap-2 text-3xl font-semibold sm:text-4xl">
+              <span>Claim your Tip on</span>
+              <span className="text-[#ea2121]">Clustly</span>
             </div>
-            <p className="text-muted-foreground text-lg">
-              Interactive mockup showing the complete user flow for UI/UX design purposes.
+            <p className="mx-auto max-w-2xl text-sm text-[#6b5f5f] sm:text-base">
+              @username just sent you 1 USDC via Clustly, sign in to receive the tip.
             </p>
-          </div>
+          </header>
 
-          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as any)} className="w-full">
-            <TabsList className="grid w-full max-w-md grid-cols-2">
-              <TabsTrigger value="demo">Demo Mode</TabsTrigger>
-              <TabsTrigger value="real">Real Flow</TabsTrigger>
-            </TabsList>
+          <div className="relative mt-10 grid gap-8 md:grid-cols-[40px_1fr]">
+            <div className="hidden md:flex flex-col items-center">
+              <div className="h-12 w-1 rounded-full bg-[#ea2121]/20" />
+              <div className="flex-1 w-px bg-[#ea2121]/20" />
+              <div className="h-12 w-1 rounded-full bg-[#ea2121]/20" />
+            </div>
 
-            {/* Demo Mode Tab */}
-            <TabsContent value="demo" className="space-y-8 mt-6">
-              <Alert>
-                <Info className="h-4 w-4" />
-                <AlertDescription>
-                  This is a fully simulated environment. All interactions are mocked with realistic delays. No wallet or
-                  smart contract required.
-                </AlertDescription>
-              </Alert>
-
-              {/* Demo Wallet Connection */}
-              <Card>
-                <CardHeader>
-                  <div className="flex items-center justify-between">
-                    <div className="space-y-1">
-                      <CardTitle className="flex items-center gap-2">
+            <div className="space-y-8">
+              <section className="relative">
+                <div className="absolute -left-12 top-8 hidden h-4 w-4 rounded-full border-2 border-[#ea2121] bg-white md:block" />
+                <Card className="border-[#f3e7e7] bg-gradient-to-b from-white via-white to-[rgba(234,33,33,0.08)] shadow-[0_12px_30px_rgba(0,0,0,0.08)]">
+                  <CardHeader className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <CardTitle className="flex items-center gap-2 text-[#ea2121]">
                         <Wallet className="h-5 w-5" />
                         Wallet Connection
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Info className="h-4 w-4 text-muted-foreground cursor-help" />
-                          </TooltipTrigger>
-                          <TooltipContent className="max-w-xs">
-                            <p className="font-semibold mb-1">Real Implementation:</p>
-                            <p className="text-sm">
-                              Triggers MetaMask popup → requests account access → switches to Sepolia testnet → returns
-                              wallet address
-                            </p>
-                          </TooltipContent>
-                        </Tooltip>
                       </CardTitle>
-                      <CardDescription>
-                        Connect your MetaMask wallet to interact with the Sepolia network
-                      </CardDescription>
+                      <span className="rounded-full border border-[#f2d4d4] bg-white px-3 py-1 text-xs text-[#a23a3a]">
+                        MetaMask only
+                      </span>
                     </div>
-                    {demoConnected && (
-                      <Button onClick={resetDemo} variant="ghost" size="sm">
-                        <RefreshCcw className="h-4 w-4 mr-2" />
-                        Reset Demo
-                      </Button>
-                    )}
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <Button
-                    onClick={simulateConnect}
-                    disabled={demoConnected || demoLoading}
-                    className="w-full sm:w-auto"
-                    size="lg"
-                  >
-                    {demoState === "connecting" ? (
-                      <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Connecting...
-                      </>
-                    ) : demoConnected ? (
-                      <>
-                        <Check className="mr-2 h-4 w-4" />
-                        Connected
-                      </>
-                    ) : (
-                      <>
-                        <Wallet className="mr-2 h-4 w-4" />
-                        Connect Wallet
-                      </>
-                    )}
-                  </Button>
-                  {demoConnected && (
-                    <div className="flex items-center gap-2 text-sm">
-                      <div className="h-2 w-2 rounded-full bg-green-500" />
-                      <span className="text-muted-foreground">Account:</span>
-                      <code className="rounded bg-muted px-2 py-1 text-xs">0xA1B2...C3D4</code>
-                      <span className="text-xs text-muted-foreground">(Sepolia)</span>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-
-              {/* Demo Account Details */}
-              <Card>
-                <CardHeader>
-                  <div className="flex items-center gap-2">
-                    <CardTitle>Account Details</CardTitle>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Info className="h-4 w-4 text-muted-foreground cursor-help" />
-                      </TooltipTrigger>
-                      <TooltipContent className="max-w-xs">
-                        <p className="font-semibold mb-1">Real Implementation:</p>
-                        <p className="text-sm">
-                          Username is sent to backend API to generate a unique recipient key. Asset selection determines
-                          which smart contract function to call.
-                        </p>
-                      </TooltipContent>
-                    </Tooltip>
-                  </div>
-                  <CardDescription>Configure your Twitter username and select the asset type</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-6">
-                  <div className="space-y-2">
-                    <Label htmlFor="demo-username">Twitter Username</Label>
-                    <Input
-                      id="demo-username"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="Enter your Twitter username"
-                    />
-                  </div>
-
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <Label htmlFor="demo-asset">Asset Type</Label>
-                      <Select value={asset} onValueChange={(v) => setAsset(v as any)}>
-                        <SelectTrigger id="demo-asset">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="USDC">USDC</SelectItem>
-                          <SelectItem value="ETH">ETH</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="flex items-end">
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button
-                            onClick={simulateCheckBalance}
-                            disabled={!demoConnected || demoLoading}
-                            variant="outline"
-                            className="w-full bg-transparent"
-                          >
-                            {demoState === "checking" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                            Check Balance
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent className="max-w-xs">
-                          <p className="font-semibold mb-1">Real Implementation:</p>
-                          <p className="text-sm">
-                            1. POST to /api/claim-voucher
-                            <br />
-                            2. Receive recipientKey from backend
-                            <br />
-                            3. Call contract.ethEscrow() or contract.tokenEscrow()
-                            <br />
-                            4. Display balance
-                          </p>
-                        </TooltipContent>
-                      </Tooltip>
-                    </div>
-                  </div>
-
-                  {demoRecipientKey && (
-                    <div className="space-y-3 rounded-lg border bg-muted/50 p-4">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <p className="text-sm font-medium">Recipient Key</p>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Info className="h-3 w-3 text-muted-foreground cursor-help" />
-                            </TooltipTrigger>
-                            <TooltipContent className="max-w-xs">
-                              <p className="text-sm">
-                                Unique identifier generated by backend API based on username and wallet address.
-                              </p>
-                            </TooltipContent>
-                          </Tooltip>
-                        </div>
-                        <code className="text-xs text-muted-foreground break-all">{demoRecipientKey}</code>
-                      </div>
-                      <div className="space-y-1">
-                        <p className="text-sm font-medium">Claimable Balance</p>
-                        <p className="text-2xl font-bold tabular-nums">
-                          {demoEscrowBalance}
-                          <span className="ml-2 text-sm font-normal text-muted-foreground">
-                            {asset === "ETH" ? "wei" : "base units"}
-                          </span>
-                        </p>
-                        {demoEscrowBalance !== "0" && (
-                          <p className="text-xs text-muted-foreground">
-                            ≈{" "}
-                            {asset === "ETH"
-                              ? (Number(demoEscrowBalance) / 1e18).toFixed(4) + " ETH"
-                              : (Number(demoEscrowBalance) / 1e6).toFixed(2) + " USDC"}
-                          </p>
+                    <CardDescription className="text-[#7a6d6d]">
+                      Connect your MetaMask wallet to interact with the Base network.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    {!isConnected ? (
+                      <Button onClick={connectWallet} className={`w-full sm:w-auto ${primaryButton}`} disabled={isConnecting}>
+                        {isConnecting ? (
+                          <>
+                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            Connecting...
+                          </>
+                        ) : (
+                          <>
+                            <Wallet className="mr-2 h-4 w-4" />
+                            Connect Wallet
+                          </>
                         )}
-                      </div>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-
-              {/* Demo Claim Section */}
-              <Card>
-                <CardHeader>
-                  <div className="flex items-center gap-2">
-                    <CardTitle>Claim Tokens</CardTitle>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Info className="h-4 w-4 text-muted-foreground cursor-help" />
-                      </TooltipTrigger>
-                      <TooltipContent className="max-w-xs">
-                        <p className="font-semibold mb-1">Real Implementation:</p>
-                        <p className="text-sm">
-                          1. Request signed voucher
-                          <br />
-                          2. Open MetaMask
-                          <br />
-                          3. Call contract.claim()
-                          <br />
-                          4. Wait for confirmation
-                          <br />
-                          5. Tokens transferred
-                        </p>
-                      </TooltipContent>
-                    </Tooltip>
-                  </div>
-                  <CardDescription>Enter the amount you want to claim from your escrow balance</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="demo-amount">Claim Amount (raw units)</Label>
-                    <Input
-                      id="demo-amount"
-                      value={claimAmount}
-                      onChange={(e) => setClaimAmount(e.target.value)}
-                      placeholder="Enter amount to claim"
-                      type="number"
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      {asset === "ETH"
-                        ? "For ETH, use wei units (1 ETH = 10¹⁸ wei)"
-                        : "For USDC, use base units (1 USDC = 10⁶ units)"}
-                    </p>
-                  </div>
-
-                  <Button
-                    onClick={simulateClaim}
-                    disabled={!demoConnected || demoLoading || !claimAmount || demoState === "success"}
-                    className="w-full"
-                    size="lg"
-                  >
-                    {demoState === "claiming" ? (
-                      <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Processing...
-                      </>
-                    ) : demoState === "success" ? (
-                      <>
-                        <Check className="mr-2 h-4 w-4" />
-                        Claimed Successfully
-                      </>
+                      </Button>
                     ) : (
-                      "Claim Tokens"
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="flex items-center gap-3 rounded-full border border-[#f1e4e4] bg-white px-4 py-2 text-sm">
+                          <CheckCircle2 className="h-4 w-4 text-[#2f9b50]" />
+                          <span className="text-[#5f5555]">Connected</span>
+                          <span className="rounded-full bg-[#f7efef] px-3 py-1 text-xs text-[#2d2525]">
+                            {account.slice(0, 6)}...{account.slice(-4)}
+                          </span>
+                          <span className="text-xs text-[#9b8e8e]">Base</span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <Button onClick={changeWallet} variant="outline" className={outlineButton} disabled={isConnecting}>
+                            <RefreshCw className="mr-2 h-4 w-4" />
+                            Change Wallet
+                          </Button>
+                          <Button onClick={signOut} variant="ghost" className="text-[#7a6d6d] hover:bg-[#f7efef]">
+                            <LogOut className="mr-2 h-4 w-4" />
+                            Sign Out
+                          </Button>
+                        </div>
+                      </div>
                     )}
-                  </Button>
-                </CardContent>
-              </Card>
+                    <p className="text-xs text-[#b0a2a2]">We only support MetaMask at this time.</p>
+                  </CardContent>
+                </Card>
+              </section>
 
-              {/* Demo Status */}
-              {demoStatus && (
-                <Alert className={demoState === "success" ? "border-green-500/50 bg-green-500/10" : ""}>
-                  <AlertCircle className={`h-4 w-4 ${demoState === "success" ? "text-green-600" : ""}`} />
-                  <AlertDescription className={demoState === "success" ? "text-green-600" : ""}>
-                    {demoStatus}
-                  </AlertDescription>
-                </Alert>
-              )}
-            </TabsContent>
-
-            {/* Real Flow Tab */}
-            <TabsContent value="real" className="space-y-8 mt-6">
-              <Alert className="border-blue-500/50 bg-blue-500/10">
-                <Info className="h-4 w-4 text-blue-600" />
-                <AlertDescription className="text-blue-600">
-                  <strong>Use the interface below to test with real wallets and smart contracts.</strong> Make sure
-                  you've completed Steps 1-3 above first.
-                </AlertDescription>
-              </Alert>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle>Testing Instructions</CardTitle>
-                  <CardDescription>
-                    Complete flow for simulating a non-user receiving and claiming a tip
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-6">
-                    {/* Step 1 */}
-                    <div className="space-y-3">
-                      <div className="flex items-start gap-3">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground">
-                          1
-                        </div>
-                        <div className="space-y-2 flex-1">
-                          <h3 className="font-semibold text-lg">Setup Tipper Wallet (Wallet A)</h3>
-                          <p className="text-sm text-muted-foreground">
-                            The user who sends a tip to a non-user on Twitter.
-                          </p>
-                          <ul className="space-y-1 text-sm list-disc list-inside text-muted-foreground ml-2">
-                            <li>Connect your MetaMask wallet (Wallet A)</li>
-                            <li>Ensure you have test ETH or USDC on Sepolia network</li>
-                            <li>Navigate to the tipping interface on your main app</li>
-                          </ul>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Step 2 */}
-                    <div className="space-y-3">
-                      <div className="flex items-start gap-3">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground">
-                          2
-                        </div>
-                        <div className="space-y-2 flex-1">
-                          <h3 className="font-semibold text-lg">Tip a Non-User</h3>
-                          <p className="text-sm text-muted-foreground">
-                            Send a tip to a Twitter account that hasn't claimed before.
-                          </p>
-                          <ul className="space-y-1 text-sm list-disc list-inside text-muted-foreground ml-2">
-                            <li>Enter the Twitter username of the recipient (e.g., @jane_crypto_newbie)</li>
-                            <li>Select asset type (ETH or USDC)</li>
-                            <li>Enter tip amount</li>
-                            <li>Approve the transaction in MetaMask</li>
-                            <li>Wait for transaction confirmation</li>
-                            <li>
-                              <strong className="text-foreground">Important:</strong> The tip is now held in escrow for
-                              this Twitter username
-                            </li>
-                          </ul>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Step 3 */}
-                    <div className="space-y-3">
-                      <div className="flex items-start gap-3">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground">
-                          3
-                        </div>
-                        <div className="space-y-2 flex-1">
-                          <h3 className="font-semibold text-lg">Switch to Recipient Account</h3>
-                          <p className="text-sm text-muted-foreground">
-                            Simulate the non-user discovering they have a tip waiting.
-                          </p>
-                          <ul className="space-y-1 text-sm list-disc list-inside text-muted-foreground ml-2">
-                            <li>Log into Twitter using the tipped account (@jane_crypto_newbie)</li>
-                            <li>Access the claim interface (this page)</li>
-                            <li>The system will recognize the Twitter account via OAuth</li>
-                          </ul>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Step 4 */}
-                    <div className="space-y-3">
-                      <div className="flex items-start gap-3">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground">
-                          4
-                        </div>
-                        <div className="space-y-2 flex-1">
-                          <h3 className="font-semibold text-lg">Connect Recipient Wallet (Wallet B)</h3>
-                          <p className="text-sm text-muted-foreground">
-                            The recipient connects their own wallet to receive the tip.
-                          </p>
-                          <ul className="space-y-1 text-sm list-disc list-inside text-muted-foreground ml-2">
-                            <li>Disconnect Wallet A from MetaMask</li>
-                            <li>Connect with a different wallet (Wallet B) - this simulates the new user</li>
-                            <li>Click "Connect Wallet" button below</li>
-                            <li>Approve MetaMask connection</li>
-                            <li>Ensure Sepolia network is selected</li>
-                          </ul>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Step 5 */}
-                    <div className="space-y-3">
-                      <div className="flex items-start gap-3">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground">
-                          5
-                        </div>
-                        <div className="space-y-2 flex-1">
-                          <h3 className="font-semibold text-lg">Check Available Balance</h3>
-                          <p className="text-sm text-muted-foreground">
-                            Verify the escrow balance for this Twitter username.
-                          </p>
-                          <ul className="space-y-1 text-sm list-disc list-inside text-muted-foreground ml-2">
-                            <li>The Twitter username should be pre-filled from OAuth</li>
-                            <li>Select the same asset type used when tipping</li>
-                            <li>Click "Check Balance" below</li>
-                            <li>System calls backend API → generates recipient key → queries smart contract</li>
-                            <li>You should see the tip amount from Step 2</li>
-                          </ul>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Step 6 */}
-                    <div className="space-y-3">
-                      <div className="flex items-start gap-3">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground">
-                          6
-                        </div>
-                        <div className="space-y-2 flex-1">
-                          <h3 className="font-semibold text-lg">Claim the Tokens</h3>
-                          <p className="text-sm text-muted-foreground">Complete the claim process.</p>
-                          <ul className="space-y-1 text-sm list-disc list-inside text-muted-foreground ml-2">
-                            <li>Enter the amount to claim (or use the full balance)</li>
-                            <li>Click "Claim Tokens" below</li>
-                            <li>Backend generates a cryptographically signed voucher</li>
-                            <li>MetaMask opens for transaction approval</li>
-                            <li>Approve the transaction (gas fees required)</li>
-                            <li>Wait for blockchain confirmation (15-60 seconds)</li>
-                            <li>Tokens are transferred from escrow to Wallet B</li>
-                          </ul>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Step 7 */}
-                    <div className="space-y-3">
-                      <div className="flex items-start gap-3">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground">
-                          7
-                        </div>
-                        <div className="space-y-2 flex-1">
-                          <h3 className="font-semibold text-lg">Verify Completion</h3>
-                          <p className="text-sm text-muted-foreground">Confirm the tokens were received.</p>
-                          <ul className="space-y-1 text-sm list-disc list-inside text-muted-foreground ml-2">
-                            <li>Check Wallet B balance in MetaMask</li>
-                            <li>Verify the token amount increased</li>
-                            <li>Click "Check Balance" again - should show zero in escrow</li>
-                            <li>View transaction on Sepolia Etherscan using the transaction hash</li>
-                          </ul>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* UX Design Notes */}
-              <Card className="border-dashed">
-                <CardHeader>
-                  <CardTitle className="text-base">UX Design Considerations</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-4 text-sm">
-                  <div>
-                    <h4 className="font-semibold mb-1">Key Moments to Design:</h4>
-                    <ul className="space-y-1 list-disc list-inside text-muted-foreground ml-2">
-                      <li>MetaMask connection states (loading, connected, error, wrong network)</li>
-                      <li>Balance loading with skeleton UI (can take 2-5 seconds)</li>
-                      <li>Transaction confirmation feedback with progress (15-60 seconds)</li>
-                      <li>Error states (insufficient gas, rejected transaction, network issues)</li>
-                      <li>Success celebrations (confetti, share prompts)</li>
-                      <li>Empty states (no balance, already claimed)</li>
-                    </ul>
-                  </div>
-
-                  <div>
-                    <h4 className="font-semibold mb-1">User Journey Variations:</h4>
-                    <ul className="space-y-1 list-disc list-inside text-muted-foreground ml-2">
-                      <li>
-                        <strong className="text-foreground">First-time crypto user:</strong> May not have MetaMask -
-                        needs onboarding
-                      </li>
-                      <li>
-                        <strong className="text-foreground">Mobile users:</strong> Consider mobile wallet browsers
-                        (MetaMask mobile, WalletConnect)
-                      </li>
-                      <li>
-                        <strong className="text-foreground">Returning users:</strong> Show claim history
-                      </li>
-                      <li>
-                        <strong className="text-foreground">Multiple tips:</strong> User may have multiple pending
-                        claims
-                      </li>
-                    </ul>
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* Real Interface Below */}
-              <Alert>
-                <Info className="h-4 w-4" />
-                <AlertDescription>
-                  <strong>Use the interface below to test with real wallets and smart contracts.</strong> Make sure
-                  you've completed Steps 1-3 above first.
-                </AlertDescription>
-              </Alert>
-
-              {/* Real Wallet Connection */}
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <Wallet className="h-5 w-5" />
-                    Wallet Connection
-                  </CardTitle>
-                  <CardDescription>Connect your MetaMask wallet to interact with the Sepolia network</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <Button
-                    onClick={connectWallet}
-                    disabled={connected || loading}
-                    className="w-full sm:w-auto"
-                    size="lg"
-                  >
-                    {loading ? (
-                      <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Connecting...
-                      </>
-                    ) : connected ? (
-                      <>
-                        <Check className="mr-2 h-4 w-4" />
-                        Connected
-                      </>
-                    ) : (
-                      <>
-                        <Wallet className="mr-2 h-4 w-4" />
-                        Connect Wallet
-                      </>
-                    )}
-                  </Button>
-                  {account && (
-                    <div className="flex items-center gap-2 text-sm">
-                      <div className="h-2 w-2 rounded-full bg-green-500" />
-                      <span className="text-muted-foreground">Account:</span>
-                      <code className="rounded bg-muted px-2 py-1 text-xs">
-                        {account.slice(0, 6)}...{account.slice(-4)}
-                      </code>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-
-              {/* Real Account Details */}
-              <Card>
-                <CardHeader>
-                  <CardTitle>Account Details</CardTitle>
-                  <CardDescription>Configure your Twitter username and select the asset type</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-6">
-                  <div className="space-y-2">
-                    <Label htmlFor="username">Twitter Username</Label>
-                    <Input
-                      id="username"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="Enter your Twitter username"
-                    />
-                  </div>
-
-                  <div className="grid gap-4 sm:grid-cols-2">
+              <section className="relative">
+                <div className="absolute -left-12 top-8 hidden h-4 w-4 rounded-full border-2 border-[#ea2121] bg-white md:block" />
+                <Card className="border-[#f3e7e7] bg-white shadow-[0_12px_30px_rgba(0,0,0,0.06)]">
+                  <CardHeader className="space-y-2">
+                    <CardTitle className="flex items-center gap-2 text-[#ea2121]">
+                      <User className="h-5 w-5" />
+                      Account Details
+                    </CardTitle>
+                    <CardDescription className="text-[#7a6d6d]">
+                      Configure your X username to check your available escrow balance.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-6">
                     <div className="space-y-2">
-                      <Label htmlFor="asset">Asset Type</Label>
-                      <Select value={asset} onValueChange={(v) => setAsset(v as any)}>
-                        <SelectTrigger id="asset">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="USDC">USDC</SelectItem>
-                          <SelectItem value="ETH">ETH</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <Label htmlFor="username" className="text-[#3a2f2f]">
+                        X Username
+                      </Label>
+                      <Input
+                        id="username"
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        placeholder="Enter your X username"
+                        className="h-11 border-[#eadede] bg-white"
+                      />
                     </div>
 
-                    <div className="flex items-end">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="text-sm text-[#9b8e8e]">Asset Available</div>
                       <Button
-                        onClick={readEscrowBalance}
-                        disabled={!connected || loading}
+                        onClick={fetchBalances}
+                        disabled={!isConnected || isChecking}
                         variant="outline"
-                        className="w-full bg-transparent"
+                        className={`${outlineButton} w-full sm:w-auto`}
                       >
-                        {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                        {isChecking ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                         Check Balance
                       </Button>
                     </div>
-                  </div>
 
-                  {recipientKey && (
-                    <div className="space-y-3 rounded-lg border bg-muted/50 p-4">
-                      <div className="space-y-1">
-                        <p className="text-sm font-medium">Recipient Key</p>
-                        <code className="text-xs text-muted-foreground break-all">{recipientKey}</code>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div className="rounded-xl border border-[#f1e4e4] bg-[#fff7f7] p-4">
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs text-[#a08f8f]">ETH</p>
+                          <span className="rounded-full bg-white px-2 py-1 text-[10px] text-[#c26b6b]">Escrow</span>
+                        </div>
+                        <p className="mt-3 text-2xl font-semibold text-[#2b2323]">{ethUsd}</p>
+                        <p className="text-xs text-[#9b8e8e]">≈ {formatToken(ethAmount, 4)} ETH</p>
                       </div>
-                      <div className="space-y-1">
-                        <p className="text-sm font-medium">Claimable Balance</p>
-                        <p className="text-2xl font-bold tabular-nums">
-                          {escrowBalance}
-                          <span className="ml-2 text-sm font-normal text-muted-foreground">
-                            {asset === "ETH" ? "wei" : "base units"}
-                          </span>
-                        </p>
+                      <div className="rounded-xl border border-[#f1e4e4] bg-[#fff7f7] p-4">
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs text-[#a08f8f]">USDC</p>
+                          <span className="rounded-full bg-white px-2 py-1 text-[10px] text-[#c26b6b]">Escrow</span>
+                        </div>
+                        <p className="mt-3 text-2xl font-semibold text-[#2b2323]">{usdcUsd}</p>
+                        <p className="text-xs text-[#9b8e8e]">≈ {formatToken(usdcAmount, 2)} USDC</p>
                       </div>
                     </div>
-                  )}
-                </CardContent>
-              </Card>
+                  </CardContent>
+                </Card>
+              </section>
 
-              {/* Real Claim Section */}
-              <Card>
-                <CardHeader>
-                  <CardTitle>Claim Tokens</CardTitle>
-                  <CardDescription>Enter the amount you want to claim from your escrow balance</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="amount">Claim Amount (raw units)</Label>
-                    <Input
-                      id="amount"
-                      value={claimAmount}
-                      onChange={(e) => setClaimAmount(e.target.value)}
-                      placeholder="Enter amount to claim"
-                      type="number"
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      {asset === "ETH"
-                        ? "For ETH, use wei units (1 ETH = 10¹⁸ wei)"
-                        : "For USDC, use base units (1 USDC = 10⁶ units)"}
-                    </p>
-                  </div>
-
-                  <Button onClick={claim} disabled={!connected || loading || !claimAmount} className="w-full" size="lg">
-                    {loading ? (
-                      <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Processing...
-                      </>
-                    ) : (
-                      "Claim Tokens"
+              <section className="relative">
+                <div className="absolute -left-12 top-8 hidden h-4 w-4 rounded-full border-2 border-[#ea2121] bg-white md:block" />
+                <Card className="border-[#f3e7e7] bg-gradient-to-b from-white via-white to-[rgba(234,33,33,0.06)] shadow-[0_12px_30px_rgba(0,0,0,0.08)]">
+                  <CardHeader className="space-y-2">
+                    <CardTitle className="flex items-center gap-2 text-[#ea2121]">
+                      <Coins className="h-5 w-5" />
+                      Claim Tokens
+                    </CardTitle>
+                    <CardDescription className="text-[#7a6d6d]">
+                      Enter the amount you want to claim from your escrow balance.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="flex items-center justify-between text-xs text-[#9b8e8e]">
+                      <span>Claim Amount</span>
+                      <span>Balance: {claimBalanceLabel}</span>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-[1fr_140px_auto]">
+                      <Input
+                        value={claimAmount}
+                        placeholder="0.00"
+                        type="number"
+                        min="0"
+                        step="any"
+                        className="h-11 border-[#eadede] bg-white"
+                        disabled
+                      />
+                      <Select value={claimAsset} onValueChange={(v) => setClaimAsset(v as "USDC" | "ETH")}>
+                        <SelectTrigger className="h-11 border-[#eadede] bg-white text-[#ea2121]">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="USDC">USDC</SelectItem>
+                          <SelectItem value="ETH">ETH</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Button
+                        onClick={claim}
+                        disabled={!canClaim || isClaiming}
+                        className={`h-11 ${primaryButton}`}
+                      >
+                        {isClaiming ? (
+                          <>
+                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            Claiming...
+                          </>
+                        ) : (
+                          "Claim Token"
+                        )}
+                      </Button>
+                    </div>
+                    {!canClaim && (
+                      <div className="text-xs text-[#b0a2a2]">
+                        Connect wallet, enter a username, and ensure your claim amount does not exceed the escrow
+                        balance.
+                      </div>
                     )}
-                  </Button>
-                </CardContent>
-              </Card>
+                  </CardContent>
+                </Card>
+              </section>
 
-              {/* Real Status Alert */}
               {status && (
-                <Alert>
-                  <AlertCircle className="h-4 w-4" />
-                  <AlertDescription>{status}</AlertDescription>
+                <Alert
+                  className={
+                    status.kind === "error"
+                      ? "border-[#f6c8c8] bg-[#fff1f1] text-[#b42323]"
+                      : status.kind === "success"
+                      ? "border-[#bfe6c9] bg-[#f0fbf4] text-[#1e6b39]"
+                      : "border-[#e6e0e0] bg-white"
+                  }
+                >
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertDescription>{status.message}</AlertDescription>
                 </Alert>
               )}
-            </TabsContent>
-          </Tabs>
+            </div>
+          </div>
         </div>
       </div>
-    </TooltipProvider>
+    </div>
   )
+}
+
+function parseAmountToUnits(value: string, decimals: number) {
+  if (!value) return null
+  try {
+    const parsed = ethers.parseUnits(value, decimals)
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function formatUsd(value: number) {
+  if (!Number.isFinite(value)) return "$0.00"
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 2,
+  }).format(value)
+}
+
+function formatToken(value: number, digits: number) {
+  if (!Number.isFinite(value)) return "0"
+  return value.toFixed(digits)
 }
